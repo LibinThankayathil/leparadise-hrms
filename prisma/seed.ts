@@ -25,11 +25,15 @@ async function main() {
   // 2. Seed Users & Employees
   const defaultPassword = await bcrypt.hash('Manager@123', 10);
   const staffPassword = await bcrypt.hash('Employee@123', 10);
+  const MONTHLY_SALARY_10K_ANNUAL = 120000.0; // ₹10,000/month * 12
 
-  // Manager Profile (Sophia Chen)
+  // Manager Profile (Rabeeh)
   const managerUser = await prisma.user.upsert({
     where: { email: 'manager@leparadise.com' },
-    update: {},
+    update: {
+      role: Role.MANAGER,
+      isActive: true,
+    },
     create: {
       email: 'manager@leparadise.com',
       passwordHash: defaultPassword,
@@ -37,114 +41,90 @@ async function main() {
       isActive: true,
       employee: {
         create: {
-          employeeCode: 'LP-MGR-001',
-          firstName: 'Sophia',
-          lastName: 'Chen',
+          employeeCode: '19',
+          firstName: 'Rabeeh',
+          lastName: 'Rahman',
           phone: '+1 555-0101',
           designation: 'General Manager & HR Operations',
           status: EmploymentStatus.ACTIVE,
-          baseSalary: 96000.0,
+          baseSalary: MONTHLY_SALARY_10K_ANNUAL,
         },
       },
     },
     include: { employee: true },
   });
-  console.log(`✅ Manager user seeded: ${managerUser.email}`);
 
-  // Employee Profile (Liam Johnson)
-  const employeeUser = await prisma.user.upsert({
-    where: { email: 'employee@leparadise.com' },
-    update: {},
-    create: {
-      email: 'employee@leparadise.com',
-      passwordHash: staffPassword,
-      role: Role.EMPLOYEE,
-      isActive: true,
-      employee: {
-        create: {
-          employeeCode: 'LP-EMP-002',
-          firstName: 'Liam',
-          lastName: 'Johnson',
-          phone: '+1 555-0102',
-          designation: 'Front Desk Lead Concierge',
-          managerId: managerUser.employee?.id,
-          status: EmploymentStatus.ACTIVE,
-          baseSalary: 62000.0,
-        },
+  if (managerUser.employee) {
+    await prisma.employee.update({
+      where: { id: managerUser.employee.id },
+      data: {
+        firstName: 'Rabeeh',
+        status: EmploymentStatus.ACTIVE,
+        baseSalary: MONTHLY_SALARY_10K_ANNUAL,
       },
-    },
-    include: { employee: true },
-  });
-  console.log(`✅ Primary staff seeded: ${employeeUser.email}`);
+    });
+  }
+  console.log(`✅ Manager user seeded: ${managerUser.email} (Rabeeh)`);
 
-  // Additional Diverse Staff Profiles for Directory
-  const additionalStaff = [
-    {
-      email: 'isabella.rossi@leparadise.com',
-      firstName: 'Isabella',
-      lastName: 'Rossi',
-      code: 'LP-EMP-003',
-      designation: 'Guest Relations Executive',
-      phone: '+1 555-0103',
-      salary: 58000.0,
-      status: EmploymentStatus.ACTIVE,
-    },
-    {
-      email: 'david.miller@leparadise.com',
-      firstName: 'David',
-      lastName: 'Miller',
-      code: 'LP-EMP-004',
-      designation: 'Senior Financial Analyst',
-      phone: '+1 555-0104',
-      salary: 78000.0,
-      status: EmploymentStatus.ACTIVE,
-    },
-    {
-      email: 'maya.patel@leparadise.com',
-      firstName: 'Maya',
-      lastName: 'Patel',
-      code: 'LP-EMP-005',
-      designation: 'Systems Infrastructure Engineer',
-      phone: '+1 555-0105',
-      salary: 82000.0,
-      status: EmploymentStatus.ACTIVE,
-    },
-    {
-      email: 'lucas.silva@leparadise.com',
-      firstName: 'Lucas',
-      lastName: 'Silva',
-      code: 'LP-EMP-006',
-      designation: 'Facilities Operations Manager',
-      phone: '+1 555-0106',
-      salary: 68000.0,
-      status: EmploymentStatus.ACTIVE,
-    },
-    {
-      email: 'elena.rostova@leparadise.com',
-      firstName: 'Elena',
-      lastName: 'Rostova',
-      code: 'LP-EMP-007',
-      designation: 'VIP Concierge & Experience Host',
-      phone: '+1 555-0107',
-      salary: 54000.0,
-      status: EmploymentStatus.ON_LEAVE,
-    },
-    {
-      email: 'marcus.vance@leparadise.com',
-      firstName: 'Marcus',
-      lastName: 'Vance',
-      code: 'LP-EMP-008',
-      designation: 'HVAC & Electrical Specialist',
-      phone: '+1 555-0108',
-      salary: 60000.0,
-      status: EmploymentStatus.ACTIVE,
-    },
+  // Staff Profiles from Punching Machine Attendance Sheet
+  const sheetStaff = [
+    { email: 'rithik@leparadise.com', firstName: 'Rithik', lastName: 'Staff', code: '3', designation: 'Staff Member', salary: MONTHLY_SALARY_10K_ANNUAL },
+    { email: 'nidha@leparadise.com', firstName: 'Nidha', lastName: 'Staff', code: '4', designation: 'Staff Member', salary: MONTHLY_SALARY_10K_ANNUAL },
+    { email: 'vishnu@leparadise.com', firstName: 'Vishnu', lastName: 'Staff', code: '7', designation: 'Staff Member', salary: MONTHLY_SALARY_10K_ANNUAL },
+    { email: 'jasir@leparadise.com', firstName: 'Jasir', lastName: 'Staff', code: '11', designation: 'Staff Member', salary: MONTHLY_SALARY_10K_ANNUAL },
+    { email: 'ashiq@leparadise.com', firstName: 'Ashiq', lastName: 'Staff', code: '15', designation: 'Staff Member', salary: MONTHLY_SALARY_10K_ANNUAL },
+    { email: 'anshad@leparadise.com', firstName: 'Anshad', lastName: 'Staff', code: '17', designation: 'Staff Member', salary: MONTHLY_SALARY_10K_ANNUAL },
+    { email: 'shamal@leparadise.com', firstName: 'Shamal', lastName: 'Staff', code: '18', designation: 'Staff Member', salary: MONTHLY_SALARY_10K_ANNUAL },
   ];
 
-  for (const staff of additionalStaff) {
+  // Remove all other staff & demo users (keep only Rabeeh + the 7 sheet staff)
+  const keepEmails = ['manager@leparadise.com', ...sheetStaff.map((s) => s.email)];
+  const usersToRemove = await prisma.user.findMany({
+    where: { email: { notIn: keepEmails } },
+    select: { id: true, employee: { select: { id: true } } },
+  });
+
+  if (usersToRemove.length > 0) {
+    const removeUserIds = usersToRemove.map((u) => u.id);
+    const removeEmpIds = usersToRemove
+      .map((u) => u.employee?.id)
+      .filter((id): id is string => Boolean(id));
+
+    await prisma.$transaction(async (tx) => {
+      if (removeEmpIds.length > 0) {
+        await tx.employee.updateMany({
+          where: { managerId: { in: removeEmpIds } },
+          data: { managerId: null },
+        });
+        await tx.attendanceRecord.deleteMany({ where: { employeeId: { in: removeEmpIds } } });
+        await tx.leaveRequest.deleteMany({ where: { employeeId: { in: removeEmpIds } } });
+        await tx.leaveBalance.deleteMany({ where: { employeeId: { in: removeEmpIds } } });
+        await tx.payslip.deleteMany({ where: { employeeId: { in: removeEmpIds } } });
+        await tx.employee.deleteMany({ where: { id: { in: removeEmpIds } } });
+      }
+      await tx.user.deleteMany({ where: { id: { in: removeUserIds } } });
+    });
+    console.log(`🗑️ Removed ${usersToRemove.length} other staff/demo user(s)`);
+  }
+
+  for (const staff of sheetStaff) {
     await prisma.user.upsert({
       where: { email: staff.email },
-      update: {},
+      update: {
+        role: Role.EMPLOYEE,
+        isActive: true,
+        employee: {
+          update: {
+            employeeCode: staff.code,
+            firstName: staff.firstName,
+            lastName: staff.lastName,
+            designation: staff.designation,
+            managerId: managerUser.employee?.id,
+            status: EmploymentStatus.ACTIVE,
+            baseSalary: staff.salary,
+          },
+        },
+      },
       create: {
         email: staff.email,
         passwordHash: staffPassword,
@@ -155,19 +135,18 @@ async function main() {
             employeeCode: staff.code,
             firstName: staff.firstName,
             lastName: staff.lastName,
-            phone: staff.phone,
             designation: staff.designation,
             managerId: managerUser.employee?.id,
-            status: staff.status,
+            status: EmploymentStatus.ACTIVE,
             baseSalary: staff.salary,
           },
         },
       },
     });
   }
-  console.log(`✅ Seeded ${additionalStaff.length} additional staff records`);
+  console.log(`✅ Seeded ${sheetStaff.length} attendance-sheet staff records (₹10,000/month)`);
 
-  // 4. Initialize Leave Balances for all employees
+  // 3. Initialize Leave Balances for all employees
   const allEmployees = await prisma.employee.findMany();
   const currentYear = new Date().getFullYear();
 
@@ -186,7 +165,7 @@ async function main() {
           employeeId: emp.id,
           leaveTypeId: lt.id,
           totalDays: lt.defaultDays,
-          usedDays: emp.status === EmploymentStatus.ON_LEAVE ? 3 : 0,
+          usedDays: 0,
           year: currentYear,
         },
       });

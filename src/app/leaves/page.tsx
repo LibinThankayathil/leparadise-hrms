@@ -6,13 +6,16 @@ import { useAuth } from '@/context/AuthContext';
 import { Permissions } from '@/lib/permissions';
 import { CalendarDays, X } from 'lucide-react';
 import { formatDate } from '@/lib/utils';
+import { getCached, setCached, invalidateCachePrefix } from '@/lib/client-cache';
 
 export default function LeavesPage() {
   const { user } = useAuth();
   const canReview = Permissions.canReviewLeaves(user?.role);
   const isStaff = user?.role === 'EMPLOYEE';
+  const cacheKey = `leaves:${user?.id ?? 'anon'}`;
 
-  const [requests, setRequests] = useState<any[]>([]);
+  const cachedInit = getCached<{ requests: any[]; monthlyBalance: any }>(cacheKey);
+  const [requests, setRequests] = useState<any[]>(() => cachedInit?.requests ?? []);
   const [monthlyBalance, setMonthlyBalance] = useState<{
     limit: number;
     usedDays: number;
@@ -21,8 +24,8 @@ export default function LeavesPage() {
     remainingDays: number;
     month: number;
     year: number;
-  } | null>(null);
-  const [loading, setLoading] = useState(true);
+  } | null>(() => cachedInit?.monthlyBalance ?? null);
+  const [loading, setLoading] = useState(() => !cachedInit);
   const [showModal, setShowModal] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -39,6 +42,7 @@ export default function LeavesPage() {
         const d = await res.json();
         setRequests(d.requests);
         setMonthlyBalance(d.monthlyBalance ?? null);
+        setCached(cacheKey, { requests: d.requests, monthlyBalance: d.monthlyBalance ?? null });
       }
     } catch (e) {
       console.error(e);
@@ -48,8 +52,14 @@ export default function LeavesPage() {
   };
 
   useEffect(() => {
+    const cached = getCached<{ requests: any[]; monthlyBalance: any }>(cacheKey);
+    if (cached) {
+      setRequests(cached.requests);
+      setMonthlyBalance(cached.monthlyBalance);
+      setLoading(false);
+    }
     loadLeaves();
-  }, []);
+  }, [user?.id]);
 
   const handleApply = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,6 +84,7 @@ export default function LeavesPage() {
       setStartDate('');
       setEndDate('');
       setReason('');
+      invalidateCachePrefix('dashboard:');
       loadLeaves();
     } catch (err) {
       console.error(err);

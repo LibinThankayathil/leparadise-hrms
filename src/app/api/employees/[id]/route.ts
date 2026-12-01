@@ -38,40 +38,49 @@ export async function GET(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    if (session.role !== Role.MANAGER || !(await isCurrentManager(session))) {
+    if (session.role !== Role.MANAGER) {
       return NextResponse.json({ error: 'Forbidden: Manager access required' }, { status: 403 });
     }
 
     const { id } = params;
-    const currentYear = new Date().getFullYear();
+    const now = new Date();
+    const currentYear = now.getFullYear();
 
-    const employee = await prisma.employee.findUnique({
-      where: { id },
-      include: {
-        user: { select: { id: true, email: true, role: true, isActive: true, createdAt: true } },
-        manager: { select: { id: true, firstName: true, lastName: true, designation: true, employeeCode: true } },
-        subordinates: {
-          select: { id: true, firstName: true, lastName: true, designation: true, employeeCode: true, status: true },
+    const [isMgr, employee, monthlyLeave] = await Promise.all([
+      isCurrentManager(session),
+      prisma.employee.findUnique({
+        where: { id },
+        include: {
+          user: { select: { id: true, email: true, role: true, isActive: true, createdAt: true } },
+          manager: { select: { id: true, firstName: true, lastName: true, designation: true, employeeCode: true } },
+          subordinates: {
+            select: { id: true, firstName: true, lastName: true, designation: true, employeeCode: true, status: true },
+          },
+          leaveBalances: {
+            where: { year: currentYear },
+            include: { leaveType: true },
+          },
+          leaveRequests: {
+            take: 15,
+            orderBy: { createdAt: 'desc' },
+            include: { leaveType: true },
+          },
+          payslips: {
+            take: 12,
+            orderBy: [{ year: 'desc' }, { month: 'desc' }],
+          },
+          attendanceRecords: {
+            take: 30,
+            orderBy: { date: 'desc' },
+          },
         },
-        leaveBalances: {
-          where: { year: currentYear },
-          include: { leaveType: true },
-        },
-        leaveRequests: {
-          take: 15,
-          orderBy: { createdAt: 'desc' },
-          include: { leaveType: true },
-        },
-        payslips: {
-          take: 12,
-          orderBy: [{ year: 'desc' }, { month: 'desc' }],
-        },
-        attendanceRecords: {
-          take: 30,
-          orderBy: { date: 'desc' },
-        },
-      },
-    });
+      }),
+      getMonthlyLeaveUsage(prisma, id, currentYear, now.getMonth()),
+    ]);
+
+    if (!isMgr) {
+      return NextResponse.json({ error: 'Forbidden: Manager access required' }, { status: 403 });
+    }
 
     if (!employee) {
       return NextResponse.json({ error: 'Employee not found' }, { status: 404 });
@@ -79,7 +88,6 @@ export async function GET(
 
     // Compute tenure
     const joinDate = new Date(employee.dateOfJoining);
-    const now = new Date();
     const diffMonths = Math.max(
       0,
       (now.getFullYear() - joinDate.getFullYear()) * 12 + (now.getMonth() - joinDate.getMonth())
@@ -109,8 +117,6 @@ export async function GET(
     const punctualityRate = totalLogs > 0 ? Math.round((presentCount / totalLogs) * 100) : 100;
     const attendanceHealthRate =
       totalLogs > 0 ? Math.round(((presentCount + lateCount + halfDayCount) / totalLogs) * 100) : 100;
-
-    const monthlyLeave = await getMonthlyLeaveUsage(prisma, id, now.getFullYear(), now.getMonth());
 
     return NextResponse.json({
       employee,

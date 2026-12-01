@@ -18,6 +18,7 @@ import {
   CalendarCheck
 } from 'lucide-react';
 import { formatDate } from '@/lib/utils';
+import { getCached, setCached } from '@/lib/client-cache';
 
 function toLocalDateInputValue(d: Date) {
   const y = d.getFullYear();
@@ -53,7 +54,12 @@ export default function AttendancePage() {
     | null
   >(null);
   const requestKey = JSON.stringify([user?.id, isStaff, selectedYear, selectedMonth, selectedDate, reload]);
-  const selectedResult = result?.key === requestKey ? result : null;
+  const cachedAttendance = getCached<{ records: any[]; todayRecord: any; approvedLeaves: any[] }>(`attendance:${requestKey}`);
+  const selectedResult = result?.key === requestKey
+    ? result
+    : cachedAttendance
+    ? { key: requestKey, data: cachedAttendance }
+    : null;
   const attendance = selectedResult && 'data' in selectedResult ? selectedResult.data : null;
   const [records, , approvedLeaves] = [
     attendance?.records ?? [], attendance?.todayRecord ?? null, attendance?.approvedLeaves ?? [],
@@ -92,7 +98,10 @@ export default function AttendancePage() {
         });
         if (!res.ok) throw new Error(`Attendance request failed: ${res.status}`);
         const data = await res.json();
-        if (!controller.signal.aborted) setResult({ key: requestKey, data });
+        if (!controller.signal.aborted) {
+          setCached(`attendance:${requestKey}`, data);
+          setResult({ key: requestKey, data });
+        }
       } catch {
         if (!controller.signal.aborted) setResult({ key: requestKey, error: true });
       }

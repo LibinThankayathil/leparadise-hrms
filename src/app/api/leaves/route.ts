@@ -35,26 +35,27 @@ export async function GET(request: Request) {
       where.employeeId = session.employeeId;
     }
 
-    const requests = await prisma.leaveRequest.findMany({
-      where,
-      include: {
-        employee: {
-          select: {
-            id: true,
-            employeeCode: true,
-            firstName: true,
-            lastName: true,
-          },
-        },
-        leaveType: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
     const now = new Date();
-    const monthlyBalance = session.employeeId
-      ? await getMonthlyLeaveUsage(prisma, session.employeeId, now.getFullYear(), now.getMonth())
-      : null;
+    const [requests, monthlyBalance] = await Promise.all([
+      prisma.leaveRequest.findMany({
+        where,
+        include: {
+          employee: {
+            select: {
+              id: true,
+              employeeCode: true,
+              firstName: true,
+              lastName: true,
+            },
+          },
+          leaveType: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      session.employeeId
+        ? getMonthlyLeaveUsage(prisma, session.employeeId, now.getFullYear(), now.getMonth())
+        : Promise.resolve(null),
+    ]);
 
     return NextResponse.json({ requests, monthlyBalance });
   } catch (error) {

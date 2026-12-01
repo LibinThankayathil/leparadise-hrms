@@ -102,9 +102,8 @@ export default function EmployeeDetailsPage() {
 
   const monthlyBase = Number(emp.baseSalary ?? 0) / 12;
   const annualBase = Number(emp.baseSalary ?? 0);
-  const allowancesEst = monthlyBase * 0.15;
-  const deductionsEst = monthlyBase * 0.10;
-  const netMonthlyEst = monthlyBase + allowancesEst - deductionsEst;
+  const perDayWage = monthlyBase / 30;
+  const halfDayRate = perDayWage / 2;
 
   const monthNames = [
     'January', 'February', 'March', 'April', 'May', 'June',
@@ -494,21 +493,21 @@ export default function EmployeeDetailsPage() {
                   </span>
                 </div>
                 <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200">
-                  <span className="text-emerald-700 block text-[11px]">Standard Allowances (15%)</span>
+                  <span className="text-emerald-700 block text-[11px]">Per-Day Wage (30-Day Month)</span>
                   <span className="text-base font-bold font-mono text-emerald-700 mt-1 block">
-                    +{formatCurrency(allowancesEst)}
+                    {formatCurrency(perDayWage)}
                   </span>
                 </div>
-                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200">
-                  <span className="text-rose-700 block text-[11px]">Statutory Deductions (10%)</span>
-                  <span className="text-base font-bold font-mono text-rose-700 mt-1 block">
-                    -{formatCurrency(deductionsEst)}
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200">
+                  <span className="text-amber-700 block text-[11px]">Half-Day Deduction</span>
+                  <span className="text-base font-bold font-mono text-amber-700 mt-1 block">
+                    -{formatCurrency(halfDayRate)}
                   </span>
                 </div>
                 <div className="p-3.5 rounded-xl bg-[#EAF6ED] border border-[#D1EBD9]">
-                  <span className="text-[#2D7A58] block text-[11px]">Estimated Net Payout</span>
+                  <span className="text-[#2D7A58] block text-[11px]">Paid Leave Allowance</span>
                   <span className="text-base font-bold font-mono text-[#2D7A58] mt-1 block">
-                    {formatCurrency(netMonthlyEst)}
+                    2 Days / Mo
                   </span>
                 </div>
               </div>

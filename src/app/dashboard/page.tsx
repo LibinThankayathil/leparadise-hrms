@@ -16,13 +16,16 @@ import {
   Moon
 } from 'lucide-react';
 import { formatDate } from '@/lib/utils';
+import { getCached, setCached, invalidateCachePrefix } from '@/lib/client-cache';
 
 export default function DashboardPage() {
   const { user } = useAuth();
   const isStaff = user?.role === 'EMPLOYEE';
+  const statsCacheKey = `dashboard:stats:${user?.id ?? 'anon'}`;
+  const attCacheKey = `dashboard:att:${user?.id ?? 'anon'}`;
 
-  const [stats, setStats] = useState<any>(null);
-  const [attendance, setAttendance] = useState<any>(null);
+  const [stats, setStats] = useState<any>(() => getCached(statsCacheKey));
+  const [attendance, setAttendance] = useState<any>(() => getCached(attCacheKey));
   const [clockLoading, setClockLoading] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date());
 
@@ -41,11 +44,13 @@ export default function DashboardPage() {
       if (statsRes.ok) {
         const statsData = await statsRes.json();
         setStats(statsData);
+        setCached(statsCacheKey, statsData);
       }
 
       if (attRes.ok) {
         const attData = await attRes.json();
         setAttendance(attData);
+        setCached(attCacheKey, attData);
       }
     } catch (e) {
       console.error('Error loading dashboard data:', e);
@@ -53,8 +58,12 @@ export default function DashboardPage() {
   };
 
   useEffect(() => {
+    const cachedStats = getCached(statsCacheKey);
+    const cachedAtt = getCached(attCacheKey);
+    if (cachedStats) setStats(cachedStats);
+    if (cachedAtt) setAttendance(cachedAtt);
     loadData();
-  }, []);
+  }, [user?.id]);
 
   const handleClock = async (action: 'CLOCK_IN' | 'CLOCK_OUT') => {
     setClockLoading(true);
@@ -65,6 +74,7 @@ export default function DashboardPage() {
         body: JSON.stringify({ action }),
       });
       if (res.ok) {
+        invalidateCachePrefix('attendance:');
         await loadData();
       } else {
         const err = await res.json();
@@ -281,7 +291,7 @@ export default function DashboardPage() {
               </div>
               <h3 className="text-base font-bold text-[#181D27] mt-2">Attendance Check-In</h3>
               <p className="text-xs text-[#717680] mt-1">
-                Log your shift attendance and work duration timestamp.
+                On-time: 9:30 – 9:35 AM &bull; Late: up to 11:00 AM &bull; Out: 5:00 PM
               </p>
 
               <div className="mt-5 bg-white p-3.5 rounded-lg border border-[#EAECF0] space-y-2 text-xs">
