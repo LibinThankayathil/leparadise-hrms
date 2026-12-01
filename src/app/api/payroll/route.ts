@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getSession } from '@/lib/auth';
-import { EmploymentStatus, PayrollStatus, Role } from '@prisma/client';
+import { AttendanceStatus, EmploymentStatus, LeaveStatus, PayrollStatus, Role } from '@prisma/client';
 import { z } from 'zod';
 import { sendPushToUser } from '@/lib/push';
+import { MONTHLY_LEAVE_LIMIT, toUTCDateOnly } from '@/lib/leave-policy';
 
 export const dynamic = 'force-dynamic';
 
@@ -82,43 +83,125 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'No active employees found to generate payroll' }, { status: 400 });
     }
 
-    const createdPayslips = [];
+    const monthIndex0 = month - 1;
+    const monthStart = new Date(Date.UTC(year, monthIndex0, 1));
+    const monthEnd = new Date(Date.UTC(year, monthIndex0 + 1, 0));
 
-    for (const emp of employees) {
-      const baseSalary = Number(emp.baseSalary) / 12; // Monthly base
-      const allowances = baseSalary * 0.15; // 15% standard benefits & allowances
-      const deductions = baseSalary * 0.10; // 10% standard tax/statutory deduction
-      const netSalary = baseSalary + allowances - deductions;
+    const employeeIds = employees.map((e) => e.id);
 
-      const payslip = await prisma.payslip.upsert({
+    // Fetch all approved leaves & attendance records for the month in 2 parallel queries
+    const [allApprovedLeaves, allAttendanceRecords] = await Promise.all([
+      prisma.leaveRequest.findMany({
         where: {
-          employeeId_month_year: {
-            employeeId: emp.id,
-            month,
-            year,
-          },
+          employeeId: { in: employeeIds },
+          status: LeaveStatus.APPROVED,
+          startDate: { lte: monthEnd },
+          endDate: { gte: monthStart },
         },
-        update: {
-          basicSalary: baseSalary,
-          allowances,
-          deductions,
-          netSalary,
-          status: PayrollStatus.PAID,
+        select: { employeeId: true, startDate: true, endDate: true },
+      }),
+      prisma.attendanceRecord.findMany({
+        where: {
+          employeeId: { in: employeeIds },
+          date: { gte: monthStart, lte: monthEnd },
+          status: { in: [AttendanceStatus.ABSENT, AttendanceStatus.HALF_DAY] },
         },
-        create: {
-          employeeId: emp.id,
-          month,
-          year,
-          basicSalary: baseSalary,
-          allowances,
-          deductions,
-          netSalary,
-          status: PayrollStatus.PAID,
-        },
-      });
+        select: { employeeId: true, date: true, status: true },
+      }),
+    ]);
 
-      createdPayslips.push(payslip);
+    const leavesByEmp = new Map<string, typeof allApprovedLeaves>();
+    for (const lv of allApprovedLeaves) {
+      const list = leavesByEmp.get(lv.employeeId) ?? [];
+      list.push(lv);
+      leavesByEmp.set(lv.employeeId, list);
     }
+
+    const attByEmp = new Map<string, typeof allAttendanceRecords>();
+    for (const rec of allAttendanceRecords) {
+      const list = attByEmp.get(rec.employeeId) ?? [];
+      list.push(rec);
+      attByEmp.set(rec.employeeId, list);
+    }
+
+    const payslipPayloads = employees.map((emp) => {
+      const monthlyBase = Number(emp.baseSalary) / 12;
+      const perDayWage = monthlyBase / 30;
+      const approvedLeaves = leavesByEmp.get(emp.id) ?? [];
+
+      const coveredLeaveDates = new Set<string>();
+
+      for (const lv of approvedLeaves) {
+        const lvStart = toUTCDateOnly(lv.startDate);
+        const lvEnd = toUTCDateOnly(lv.endDate);
+
+        const cur = new Date(Math.max(lvStart.getTime(), monthStart.getTime()));
+        const end = new Date(Math.min(lvEnd.getTime(), monthEnd.getTime()));
+        while (cur <= end) {
+          coveredLeaveDates.add(cur.toISOString().slice(0, 10));
+          cur.setUTCDate(cur.getUTCDate() + 1);
+        }
+      }
+
+      let absentDays = 0;
+      let halfDays = 0;
+      for (const rec of attByEmp.get(emp.id) ?? []) {
+        const key = toUTCDateOnly(rec.date).toISOString().slice(0, 10);
+        if (rec.status === AttendanceStatus.HALF_DAY) {
+          halfDays += 1;
+        } else if (rec.status === AttendanceStatus.ABSENT && !coveredLeaveDates.has(key)) {
+          absentDays += 1;
+        }
+      }
+
+      const totalLeaveDays = coveredLeaveDates.size + absentDays;
+      const unpaidLeaveDays = Math.max(0, totalLeaveDays - MONTHLY_LEAVE_LIMIT);
+
+      const basicSalary = Math.round(monthlyBase * 100) / 100;
+      const allowances = 0;
+      const rawDeductions = (unpaidLeaveDays * perDayWage) + (halfDays * (perDayWage / 2));
+      const deductions = Math.round(rawDeductions * 100) / 100;
+      const netSalary = Math.max(0, Math.round((basicSalary + allowances - deductions) * 100) / 100);
+
+      return { employeeId: emp.id, unpaidLeaveDays, halfDays, basicSalary, allowances, deductions, netSalary };
+    });
+
+    const createdPayslips = await prisma.$transaction((tx) =>
+      Promise.all(
+        payslipPayloads.map((p) =>
+          tx.payslip.upsert({
+            where: {
+              employeeId_month_year: {
+                employeeId: p.employeeId,
+                month,
+                year,
+              },
+            },
+            update: {
+              unpaidLeaveDays: p.unpaidLeaveDays,
+              halfDays: p.halfDays,
+              basicSalary: p.basicSalary,
+              allowances: p.allowances,
+              deductions: p.deductions,
+              netSalary: p.netSalary,
+              status: PayrollStatus.PAID,
+            },
+            create: {
+              employeeId: p.employeeId,
+              month,
+              year,
+              unpaidLeaveDays: p.unpaidLeaveDays,
+              halfDays: p.halfDays,
+              basicSalary: p.basicSalary,
+              allowances: p.allowances,
+              deductions: p.deductions,
+              netSalary: p.netSalary,
+              status: PayrollStatus.PAID,
+            },
+          })
+        )
+      )
+    );
 
     // Fire-and-forget: notify each employee their payslip is ready
     const monthNames = [

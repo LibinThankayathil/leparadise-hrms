@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth } from '@/context/AuthContext';
 import { Permissions } from '@/lib/permissions';
@@ -8,42 +8,75 @@ import {
   CreditCard, 
   Printer, 
   X, 
-  ChevronDown
+  ChevronDown,
+  Upload,
+  CheckCircle2,
+  AlertTriangle
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils';
+import { getCached, setCached, invalidateCachePrefix } from '@/lib/client-cache';
 
 export default function PayrollPage() {
   const { user } = useAuth();
   const canRunPayroll = Permissions.canRunPayroll(user?.role);
   const isStaff = user?.role === 'EMPLOYEE';
 
-  const [payslips, setPayslips] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [processing, setProcessing] = useState(false);
-  const [selectedPayslip, setSelectedPayslip] = useState<any>(null);
-  
   const currentMonth = new Date().getMonth() + 1;
   const currentYear = new Date().getFullYear();
   const [month, setMonth] = useState(currentMonth);
   const [year, setYear] = useState(currentYear);
+  const cacheKey = `payroll:${user?.id ?? 'anon'}:${month}:${year}`;
 
+  const [payslips, setPayslips] = useState<any[]>(() => getCached<any[]>(cacheKey) ?? []);
+  const [loading, setLoading] = useState(() => !getCached(cacheKey));
+  const [processing, setProcessing] = useState(false);
+  const [selectedPayslip, setSelectedPayslip] = useState<any>(null);
+
+  // Attendance sheet upload modal state
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadMonth, setUploadMonth] = useState(currentMonth);
+  const [uploadYear, setUploadYear] = useState(currentYear);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const [uploadResult, setUploadResult] = useState<{
+    message: string;
+    processedCount: number;
+    unmatched: Array<{ eCode: string; name: string }>;
+  } | null>(null);
+
+  const activeKey = useRef(cacheKey);
+  activeKey.current = cacheKey;
+  const sequence = useRef(0);
   const loadPayslips = async () => {
+    if (activeKey.current !== cacheKey) return;
+    const request = ++sequence.current;
+    const isCurrent = () => request === sequence.current && activeKey.current === cacheKey;
     try {
+      const cached = getCached<any[]>(cacheKey);
+      if (cached) {
+        setPayslips(cached);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
       const res = await fetch(`/api/payroll?month=${month}&year=${year}`);
       if (res.ok) {
         const d = await res.json();
+        if (!isCurrent()) return;
         setPayslips(d.payslips);
+        setCached(cacheKey, d.payslips);
       }
     } catch (e) {
       console.error(e);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadPayslips();
-  }, [month, year]);
+  }, [month, year, user?.id]);
 
   const handleProcessPayroll = async () => {
     if (!confirm(`Are you sure you want to process payroll for Month ${month}, ${year}?`)) {
@@ -59,6 +92,7 @@ export default function PayrollPage() {
 
       const d = await res.json();
       if (res.ok) {
+        invalidateCachePrefix('payroll:');
         alert(d.message || 'Payroll processed successfully');
         loadPayslips();
       } else {
@@ -68,6 +102,63 @@ export default function PayrollPage() {
       console.error(e);
     } finally {
       setProcessing(false);
+    }
+  };
+
+  const handleOpenUploadModal = () => {
+    setUploadFile(null);
+    setUploadMonth(month);
+    setUploadYear(year);
+    setUploadError('');
+    setUploadResult(null);
+    setShowUploadModal(true);
+  };
+
+  const handleUploadAttendanceSheet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!uploadFile) {
+      setUploadError('Please select a CSV attendance sheet.');
+      return;
+    }
+
+    setUploading(true);
+    setUploadError('');
+    setUploadResult(null);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', uploadFile);
+      formData.append('month', String(uploadMonth));
+      formData.append('year', String(uploadYear));
+
+      const res = await fetch('/api/payroll/import', {
+        method: 'POST',
+        body: formData,
+      });
+
+      const d = await res.json();
+      if (!res.ok) {
+        setUploadError(d.error || 'Failed to import attendance sheet');
+        return;
+      }
+
+      setUploadResult({
+        message: d.message,
+        processedCount: d.processedCount,
+        unmatched: d.unmatched ?? [],
+      });
+
+      invalidateCachePrefix('payroll:');
+      invalidateCachePrefix('attendance:');
+      // Switch table filter to the imported month/year and refresh
+      setMonth(d.month ?? uploadMonth);
+      setYear(d.year ?? uploadYear);
+      await loadPayslips();
+    } catch (err) {
+      console.error(err);
+      setUploadError('An unexpected error occurred while uploading.');
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -101,14 +192,24 @@ export default function PayrollPage() {
           </div>
 
           {canRunPayroll && (
-            <button
-              type="button"
-              disabled={processing}
-              onClick={handleProcessPayroll}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#2D7A58] hover:bg-[#256549] text-white rounded-lg text-[13px] font-semibold shadow-sm transition-all cursor-pointer self-start sm:self-auto disabled:opacity-50"
-            >
-              <span>+ Run Monthly Payroll</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={handleOpenUploadModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-[#344054] border border-[#EAECF0] rounded-lg text-[13px] font-semibold shadow-subtle transition-all cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#2D7A58]" />
+                <span>Upload Attendance Sheet</span>
+              </button>
+              <button
+                type="button"
+                disabled={processing}
+                onClick={handleProcessPayroll}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#2D7A58] hover:bg-[#256549] text-white rounded-lg text-[13px] font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-50"
+              >
+                <span>+ Run Monthly Payroll</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -298,13 +399,31 @@ export default function PayrollPage() {
                   </span>
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-[#EAECF0]">
-                  <span className="text-[#2D7A58] font-medium">Standard Allowances (15%):</span>
+                  <span className="text-[#535862]">Per-Day Wage (30-Day Basis):</span>
+                  <span className="font-mono font-semibold text-[#535862]">
+                    {formatCurrency(Number(selectedPayslip.basicSalary) / 30)} / day
+                  </span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-[#EAECF0]">
+                  <span className="text-[#535862]">Unpaid Leaves:</span>
+                  <span className="font-mono font-semibold text-[#181D27]">
+                    {selectedPayslip.unpaidLeaveDays == null ? "Not recorded" : `${selectedPayslip.unpaidLeaveDays} day${selectedPayslip.unpaidLeaveDays === 1 ? '' : 's'}`}
+                  </span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-[#EAECF0]">
+                  <span className="text-[#535862]">Half Days:</span>
+                  <span className="font-mono font-semibold text-[#181D27]">
+                    {selectedPayslip.halfDays == null ? "Not recorded" : `${selectedPayslip.halfDays} day${selectedPayslip.halfDays === 1 ? '' : 's'}`}
+                  </span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-[#EAECF0]">
+                  <span className="text-[#2D7A58] font-medium">Allowances:</span>
                   <span className="font-mono font-semibold text-[#2D7A58]">
                     +{formatCurrency(selectedPayslip.allowances)}
                   </span>
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-[#EAECF0]">
-                  <span className="text-rose-600 font-medium">Statutory Deductions (10%):</span>
+                  <span className="text-rose-600 font-medium">Unpaid Leave &amp; Half-Day Deductions:</span>
                   <span className="font-mono font-semibold text-rose-600">
                     -{formatCurrency(selectedPayslip.deductions)}
                   </span>
@@ -334,6 +453,129 @@ export default function PayrollPage() {
                   Close
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Upload Attendance Sheet Modal */}
+        {showUploadModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4">
+            <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-6 shadow-2xl border border-[#EAECF0]">
+              <div className="flex items-center justify-between pb-4 border-b border-[#EAECF0]">
+                <div>
+                  <h2 className="text-base font-bold text-[#181D27]">Upload Punching Machine Sheet</h2>
+                  <p className="text-xs text-[#717680] mt-0.5">
+                    Include every date of the month for each employee, including weekly offs.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowUploadModal(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {uploadError && (
+                <div className="mt-4 p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs font-medium">
+                  {uploadError}
+                </div>
+              )}
+
+              {uploadResult && (
+                <div className="mt-4 p-3.5 bg-[#EAF6ED] border border-[#D1EBD9] text-[#2D7A58] rounded-xl text-xs space-y-2">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{uploadResult.message}</span>
+                  </div>
+                  {uploadResult.unmatched.length > 0 && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 space-y-1">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{uploadResult.unmatched.length} unmatched staff in sheet:</span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        {uploadResult.unmatched.map((u) => `${u.name} (Code: ${u.eCode})`).join(', ')}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <form onSubmit={handleUploadAttendanceSheet} className="mt-5 space-y-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="upload-month" className="block text-xs font-semibold text-[#344054] mb-1">Pay Month</label>
+                    <select
+                      id="upload-month"
+                      value={uploadMonth}
+                      onChange={(e) => setUploadMonth(Number(e.target.value))}
+                      className="w-full px-3 py-2 bg-white border border-[#EAECF0] rounded-lg text-[13px] focus:ring-1 focus:ring-[#2D7A58] outline-none"
+                    >
+                      {monthNames.map((name, idx) => (
+                        <option key={idx + 1} value={idx + 1}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="upload-year" className="block text-xs font-semibold text-[#344054] mb-1">Pay Year</label>
+                    <select
+                      id="upload-year"
+                      value={uploadYear}
+                      onChange={(e) => setUploadYear(Number(e.target.value))}
+                      className="w-full px-3 py-2 bg-white border border-[#EAECF0] rounded-lg text-[13px] focus:ring-1 focus:ring-[#2D7A58] outline-none"
+                    >
+                      {[2024, 2025, 2026, 2027].map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="upload-file" className="block text-xs font-semibold text-[#344054] mb-1">
+                    Attendance Report (.xls, .xlsx, .csv) *
+                  </label>
+                  <input
+                    id="upload-file"
+                    type="file"
+                    accept=".xls,.xlsx,.csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
+                    required
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] ?? null;
+                      setUploadFile(f);
+                      setUploadError('');
+                    }}
+                    className="w-full text-xs text-[#535862] file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border file:border-[#EAECF0] file:text-xs file:font-semibold file:bg-[#FAFBFB] file:text-[#181D27] hover:file:bg-slate-100 cursor-pointer border border-[#EAECF0] rounded-lg p-1.5"
+                  />
+                  <p className="text-[11px] text-[#717680] mt-1.5">
+                    30-day salary basis &bull; 2 paid leaves/month &bull; Unpaid leaves &amp; half-days deducted automatically.
+                  </p>
+                </div>
+
+                <div className="pt-4 flex justify-end gap-2.5 border-t border-[#EAECF0]">
+                  <button
+                    type="button"
+                    onClick={() => setShowUploadModal(false)}
+                    className="px-4 py-2 border border-[#EAECF0] rounded-lg text-[13px] font-semibold text-[#344054] hover:bg-slate-50 cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={uploading || !uploadFile}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#2D7A58] hover:bg-[#256549] text-white rounded-lg text-[13px] font-semibold shadow-sm disabled:opacity-50 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploading ? 'Processing...' : 'Upload & Generate Payroll'}</span>
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         )}

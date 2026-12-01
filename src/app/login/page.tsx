@@ -214,7 +214,7 @@ export default function LoginPage() {
               </button>
               <button
                 type="button"
-                onClick={() => fillAndLogin('employee@leparadise.com', 'Employee@123')}
+                onClick={() => fillAndLogin('rithik@leparadise.com', 'Employee@123')}
                 className="group flex flex-col items-center justify-center p-3.5 rounded-xl bg-white hover:bg-slate-50 border border-[#EAECF0] hover:border-slate-300 text-[#344054] transition-all text-xs font-medium cursor-pointer shadow-xs"
               >
                 <div className="w-8 h-8 rounded-lg bg-slate-100 group-hover:bg-slate-700 flex items-center justify-center mb-1.5 transition-colors">

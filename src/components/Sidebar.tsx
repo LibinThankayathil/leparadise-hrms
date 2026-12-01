@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Permissions } from '@/lib/permissions';
+import { clearClientCache } from '@/lib/client-cache';
 
 interface SidebarProps {
   user?: {
@@ -45,6 +46,7 @@ export function Sidebar({ user, onCloseMobile }: SidebarProps) {
     } catch (e) {
       console.error(e);
     } finally {
+      clearClientCache();
       window.location.href = '/login';
     }
   };

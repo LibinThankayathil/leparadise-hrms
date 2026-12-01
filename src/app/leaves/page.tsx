@@ -1,18 +1,21 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth } from '@/context/AuthContext';
 import { Permissions } from '@/lib/permissions';
 import { CalendarDays, X } from 'lucide-react';
 import { formatDate } from '@/lib/utils';
+import { getCached, setCached, invalidateCachePrefix } from '@/lib/client-cache';
 
 export default function LeavesPage() {
   const { user } = useAuth();
   const canReview = Permissions.canReviewLeaves(user?.role);
   const isStaff = user?.role === 'EMPLOYEE';
+  const cacheKey = `leaves:${user?.id ?? 'anon'}`;
 
-  const [requests, setRequests] = useState<any[]>([]);
+  const cachedInit = getCached<{ requests: any[]; monthlyBalance: any }>(cacheKey);
+  const [requests, setRequests] = useState<any[]>(() => cachedInit?.requests ?? []);
   const [monthlyBalance, setMonthlyBalance] = useState<{
     limit: number;
     usedDays: number;
@@ -21,8 +24,8 @@ export default function LeavesPage() {
     remainingDays: number;
     month: number;
     year: number;
-  } | null>(null);
-  const [loading, setLoading] = useState(true);
+  } | null>(() => cachedInit?.monthlyBalance ?? null);
+  const [loading, setLoading] = useState(() => !cachedInit);
   const [showModal, setShowModal] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -32,24 +35,43 @@ export default function LeavesPage() {
   const [endDate, setEndDate] = useState('');
   const [reason, setReason] = useState('');
 
+  const activeKey = useRef(cacheKey);
+  activeKey.current = cacheKey;
+  const sequence = useRef(0);
   const loadLeaves = async () => {
+    if (activeKey.current !== cacheKey) return;
+    const request = ++sequence.current;
+    const isCurrent = () => request === sequence.current && activeKey.current === cacheKey;
     try {
       const res = await fetch('/api/leaves');
       if (res.ok) {
         const d = await res.json();
+        if (!isCurrent()) return;
         setRequests(d.requests);
         setMonthlyBalance(d.monthlyBalance ?? null);
+        setCached(cacheKey, { requests: d.requests, monthlyBalance: d.monthlyBalance ?? null });
       }
     } catch (e) {
       console.error(e);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
   useEffect(() => {
+    const cached = getCached<{ requests: any[]; monthlyBalance: any }>(cacheKey);
+    if (cached) {
+      setRequests(cached.requests);
+      setMonthlyBalance(cached.monthlyBalance);
+      setLoading(false);
+    } else {
+      setRequests([]);
+      setMonthlyBalance(null);
+      setLoading(true);
+    }
     loadLeaves();
-  }, []);
+    return () => { sequence.current++; };
+  }, [user?.id]);
 
   const handleApply = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,6 +96,7 @@ export default function LeavesPage() {
       setStartDate('');
       setEndDate('');
       setReason('');
+      invalidateCachePrefix('dashboard:');
       loadLeaves();
     } catch (err) {
       console.error(err);

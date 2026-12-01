@@ -2,6 +2,13 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getSession } from '@/lib/auth';
 import { AttendanceStatus, LeaveStatus, Role } from '@prisma/client';
+import {
+  PUNCH_IN_LATE_END_MINUTES,
+  PUNCH_IN_ONTIME_END_MINUTES,
+  PUNCH_IN_START_MINUTES,
+  PUNCH_OUT_START_MINUTES,
+  getLocalTimeParts,
+} from '@/lib/attendance-schedule';
 
 export const dynamic = 'force-dynamic';
 
@@ -48,8 +55,8 @@ export async function GET(request: Request) {
       if (parts.length === 3 && parts.every((n) => !Number.isNaN(n))) {
         hasValidDateFilter = true;
         const [y, m, d] = parts;
-        const startOfDay = new Date(y, m - 1, d, 0, 0, 0, 0);
-        const endOfDay = new Date(y, m - 1, d, 23, 59, 59, 999);
+        const startOfDay = new Date(Date.UTC(y, m - 1, d, 0, 0, 0, 0));
+        const endOfDay = new Date(Date.UTC(y, m - 1, d, 23, 59, 59, 999));
         where.date = {
           gte: startOfDay,
           lte: endOfDay,
@@ -57,48 +64,44 @@ export async function GET(request: Request) {
       }
     }
 
-    const records = await prisma.attendanceRecord.findMany({
-      where,
-      include: {
-        employee: {
-          select: {
-            id: true,
-            employeeCode: true,
-            firstName: true,
-            lastName: true,
+    const { dateOnlyUTC: today } = getLocalTimeParts(new Date());
+
+    const [records, todayRecord, approvedLeaves] = await Promise.all([
+      prisma.attendanceRecord.findMany({
+        where,
+        include: {
+          employee: {
+            select: {
+              id: true,
+              employeeCode: true,
+              firstName: true,
+              lastName: true,
+            },
           },
         },
-      },
-      orderBy: dateStr ? [{ clockIn: 'asc' }, { employee: { firstName: 'asc' } }] : { date: 'asc' },
-      ...((month && year) || hasValidDateFilter ? {} : { take: 100 }),
-    });
-
-    // Check today's record for logged-in user
-    let todayRecord = null;
-    if (session.employeeId) {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      todayRecord = await prisma.attendanceRecord.findFirst({
-        where: {
-          employeeId: session.employeeId,
-          date: today,
-        },
-      });
-    }
-
-    // Approved leaves for the target employee (if checking employee attendance)
-    let approvedLeaves: any[] = [];
-    if (targetEmployeeId) {
-      approvedLeaves = await prisma.leaveRequest.findMany({
-        where: {
-          employeeId: targetEmployeeId,
-          status: LeaveStatus.APPROVED,
-        },
-        include: {
-          leaveType: { select: { name: true, code: true } },
-        },
-      });
-    }
+        orderBy: dateStr ? [{ clockIn: 'asc' }, { employee: { firstName: 'asc' } }] : { date: 'asc' },
+        ...((month && year) || hasValidDateFilter ? {} : { take: 100 }),
+      }),
+      session.employeeId
+        ? prisma.attendanceRecord.findFirst({
+            where: {
+              employeeId: session.employeeId,
+              date: today,
+            },
+          })
+        : Promise.resolve(null),
+      targetEmployeeId
+        ? prisma.leaveRequest.findMany({
+            where: {
+              employeeId: targetEmployeeId,
+              status: LeaveStatus.APPROVED,
+            },
+            include: {
+              leaveType: { select: { name: true, code: true } },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
 
     return NextResponse.json({ records, todayRecord, approvedLeaves });
   } catch (error) {
@@ -117,10 +120,8 @@ export async function POST(request: Request) {
     const body = await request.json();
     const action = body.action; // 'CLOCK_IN' | 'CLOCK_OUT'
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
     const now = new Date();
+    const { totalMinutes, dateOnlyUTC: today } = getLocalTimeParts(now);
 
     if (action === 'CLOCK_IN') {
       const existing = await prisma.attendanceRecord.findFirst({
@@ -131,10 +132,21 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Already clocked in for today' }, { status: 400 });
       }
 
-      // Check if late (e.g. after 9:30 AM)
-      const hours = now.getHours();
-      const minutes = now.getMinutes();
-      const isLate = hours > 9 || (hours === 9 && minutes > 30);
+      if (totalMinutes < PUNCH_IN_START_MINUTES) {
+        return NextResponse.json(
+          { error: 'Punch-in opens at 9:30 AM (On-time: 9:30 AM – 9:35 AM)' },
+          { status: 400 }
+        );
+      }
+
+      if (totalMinutes > PUNCH_IN_LATE_END_MINUTES) {
+        return NextResponse.json(
+          { error: 'Punch-in closed. Late punch-in is allowed up to 11:00 AM' },
+          { status: 400 }
+        );
+      }
+
+      const isLate = totalMinutes > PUNCH_IN_ONTIME_END_MINUTES;
 
       const record = await prisma.attendanceRecord.upsert({
         where: {
@@ -165,6 +177,17 @@ export async function POST(request: Request) {
 
       if (!record || !record.clockIn) {
         return NextResponse.json({ error: 'You must clock in before clocking out' }, { status: 400 });
+      }
+
+      if (record.clockOut) {
+        return NextResponse.json({ error: 'Already clocked out for today' }, { status: 400 });
+      }
+
+      if (totalMinutes < PUNCH_OUT_START_MINUTES) {
+        return NextResponse.json(
+          { error: 'Punch-out is available from 5:00 PM onwards' },
+          { status: 400 }
+        );
       }
 
       const updated = await prisma.attendanceRecord.update({

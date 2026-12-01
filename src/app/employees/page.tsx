@@ -18,6 +18,7 @@ import {
   Eye
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '@/lib/utils';
+import { getCached, setCached, invalidateCachePrefix } from '@/lib/client-cache';
 
 type SelectedStaff = { id: string; name: string; code: string };
 
@@ -87,10 +88,10 @@ export default function EmployeesPage() {
     }
   }, [user, authLoading]);
 
-  const [employees, setEmployees] = useState<any[]>([]);
+  const [employees, setEmployees] = useState<any[]>(() => getCached<any[]>('employees:') ?? []);
   const [search, setSearch] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !getCached('employees:'));
   const [showModal, setShowModal] = useState(false);
   const [formError, setFormError] = useState('');
   const [formSubmitting, setFormSubmitting] = useState(false);
@@ -128,7 +129,10 @@ export default function EmployeesPage() {
   });
 
   const [refreshVersion, setRefreshVersion] = useState(0);
-  const refreshEmployees = () => setRefreshVersion((version) => version + 1);
+  const refreshEmployees = () => {
+    invalidateCachePrefix('employees:');
+    setRefreshVersion((version) => version + 1);
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -139,12 +143,21 @@ export default function EmployeesPage() {
         const query = new URLSearchParams();
         if (search) query.append('search', search);
         if (selectedStatus) query.append('status', selectedStatus);
+        const cacheKey = `employees:${query.toString()}`;
+        const cached = getCached<any[]>(cacheKey);
+        if (cached) {
+          setEmployees(cached);
+          setLoading(false);
+        }
 
         const empRes = await fetch(`/api/employees?${query.toString()}`, { signal });
 
         if (empRes.ok) {
           const d = await empRes.json();
-          if (!signal.aborted) setEmployees(d.employees);
+          if (!signal.aborted) {
+            setEmployees(d.employees);
+            setCached(cacheKey, d.employees);
+          }
         }
       } catch (e) {
         if (!signal.aborted) console.error(e);
