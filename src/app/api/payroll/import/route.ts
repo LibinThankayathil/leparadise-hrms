@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { getSession } from '@/lib/auth';
 import { EmploymentStatus, PayrollStatus, Role } from '@prisma/client';
 import { MONTHLY_LEAVE_LIMIT } from '@/lib/leave-policy';
-import { parsePunchingMachineFile } from '@/lib/attendance-sheet-parser';
+import { AttendanceSheetError, parsePunchingMachineFile } from '@/lib/attendance-sheet-parser';
 import { sendPushToUser } from '@/lib/push';
 
 export const dynamic = 'force-dynamic';
@@ -42,6 +42,10 @@ export async function POST(request: Request) {
         { error: 'Could not determine valid month and year from the sheet' },
         { status: 400 }
       );
+    }
+
+    if (month !== parsed.month || year !== parsed.year) {
+      return NextResponse.json({ error: 'Report period does not match the selected payroll period' }, { status: 400 });
     }
 
     const activeEmployees = await prisma.employee.findMany({
@@ -105,12 +109,16 @@ export async function POST(request: Request) {
     }> = [];
     const payslipPayloads: Array<{
       employeeId: string;
+      unpaidLeaveDays: number;
+      halfDays: number;
       basicSalary: number;
       allowances: number;
       deductions: number;
       netSalary: number;
     }> = [];
 
+    type Summary = (typeof parsed.employees)[number];
+    const grouped = new Map<string, { emp: (typeof activeEmployees)[number]; sheetEmp: Summary }>();
     for (const sheetEmp of parsed.employees) {
       const emp = matchEmployee(sheetEmp.eCode, sheetEmp.name);
       if (!emp) {
@@ -118,14 +126,31 @@ export async function POST(request: Request) {
         continue;
       }
 
-      matchedEmployeeIds.push(emp.id);
+      const existing = grouped.get(emp.id);
+      if (existing) existing.sheetEmp.entries = existing.sheetEmp.entries.concat(sheetEmp.entries);
+      else grouped.set(emp.id, { emp, sheetEmp: { ...sheetEmp } });
+    }
 
-      const targetEntries = sheetEmp.entries.filter(
-        (entry) =>
-          entry.status !== null &&
-          entry.dateUTC.getUTCMonth() + 1 === month &&
-          entry.dateUTC.getUTCFullYear() === year
-      );
+    for (const { emp, sheetEmp } of Array.from(grouped.values())) {
+      matchedEmployeeIds.push(emp.id);
+      const days = new Map<number, Summary['entries'][number]>();
+      for (const entry of sheetEmp.entries) {
+        if (entry.dateUTC.getUTCMonth() + 1 !== month || entry.dateUTC.getUTCFullYear() !== year) {
+          throw new AttendanceSheetError(`Date outside the payroll period: ${entry.dateUTC.toISOString().slice(0, 10)}`);
+        }
+        const day = entry.dateUTC.getUTCDate();
+        const prior = days.get(day);
+        if (prior && prior.status !== entry.status) {
+          throw new AttendanceSheetError(`Conflicting statuses for ${sheetEmp.name} on ${entry.dateUTC.toISOString().slice(0, 10)}`);
+        }
+        if (!prior) days.set(day, entry);
+      }
+      const missing: string[] = [];
+      for (let day = 1; day <= new Date(Date.UTC(year, month, 0)).getUTCDate(); day++) {
+        if (!days.has(day)) missing.push(new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10));
+      }
+      if (missing.length) throw new AttendanceSheetError(`Missing dates for ${sheetEmp.name}: ${missing.join(', ')}`);
+      const targetEntries = Array.from(days.values()).filter(entry => entry.status !== null);
 
       for (const entry of targetEntries) {
         attendanceRowsToInsert.push({
@@ -161,6 +186,8 @@ export async function POST(request: Request) {
 
       payslipPayloads.push({
         employeeId: emp.id,
+        unpaidLeaveDays,
+        halfDays: targetHalfDays,
         basicSalary,
         allowances,
         deductions,
@@ -197,7 +224,6 @@ export async function POST(request: Request) {
         if (attendanceRowsToInsert.length > 0) {
           await tx.attendanceRecord.createMany({
             data: attendanceRowsToInsert,
-            skipDuplicates: true,
           });
         }
 
@@ -212,6 +238,8 @@ export async function POST(request: Request) {
                 },
               },
               update: {
+                unpaidLeaveDays: p.unpaidLeaveDays,
+                halfDays: p.halfDays,
                 basicSalary: p.basicSalary,
                 allowances: p.allowances,
                 deductions: p.deductions,
@@ -222,6 +250,8 @@ export async function POST(request: Request) {
                 employeeId: p.employeeId,
                 month,
                 year,
+                unpaidLeaveDays: p.unpaidLeaveDays,
+                halfDays: p.halfDays,
                 basicSalary: p.basicSalary,
                 allowances: p.allowances,
                 deductions: p.deductions,
@@ -261,6 +291,7 @@ export async function POST(request: Request) {
       message: `Generated ${matchedResults.length} payslip(s) for ${monthLabel} ${year} from attendance sheet`,
     });
   } catch (error) {
+    if (error instanceof AttendanceSheetError) return NextResponse.json({ error: error.message }, { status: 400 });
     console.error('Import attendance payroll error:', error);
     return NextResponse.json(
       { error: 'Failed to process uploaded attendance sheet' },

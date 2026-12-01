@@ -100,6 +100,7 @@ export default function AttendancePage() {
         const data = await res.json();
         if (!controller.signal.aborted) {
           setCached(`attendance:${requestKey}`, data);
+          setSelectedDayDetail(null);
           setResult({ key: requestKey, data });
         }
       } catch {

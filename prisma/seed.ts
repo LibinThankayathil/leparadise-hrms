@@ -77,10 +77,18 @@ async function main() {
     { email: 'shamal@leparadise.com', firstName: 'Shamal', lastName: 'Staff', code: '18', designation: 'Staff Member', salary: MONTHLY_SALARY_10K_ANNUAL },
   ];
 
-  // Remove all other staff & demo users (keep only Rabeeh + the 7 sheet staff)
-  const keepEmails = ['manager@leparadise.com', ...sheetStaff.map((s) => s.email)];
+  // Match both identifiers from the previous demo seed.
+  const obsoleteDemoAccounts = [
+    { email: 'employee@leparadise.com', employee: { employeeCode: 'LP-EMP-002' } },
+    { email: 'isabella.rossi@leparadise.com', employee: { employeeCode: 'LP-EMP-003' } },
+    { email: 'david.miller@leparadise.com', employee: { employeeCode: 'LP-EMP-004' } },
+    { email: 'maya.patel@leparadise.com', employee: { employeeCode: 'LP-EMP-005' } },
+    { email: 'lucas.silva@leparadise.com', employee: { employeeCode: 'LP-EMP-006' } },
+    { email: 'elena.rostova@leparadise.com', employee: { employeeCode: 'LP-EMP-007' } },
+    { email: 'marcus.vance@leparadise.com', employee: { employeeCode: 'LP-EMP-008' } },
+  ];
   const usersToRemove = await prisma.user.findMany({
-    where: { email: { notIn: keepEmails } },
+    where: { OR: obsoleteDemoAccounts },
     select: { id: true, employee: { select: { id: true } } },
   });
 
@@ -104,7 +112,7 @@ async function main() {
       }
       await tx.user.deleteMany({ where: { id: { in: removeUserIds } } });
     });
-    console.log(`🗑️ Removed ${usersToRemove.length} other staff/demo user(s)`);
+    console.log(`🗑️ Removed ${usersToRemove.length} obsolete demo user(s)`);
   }
 
   for (const staff of sheetStaff) {

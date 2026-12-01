@@ -159,6 +159,8 @@ model Payslip {
   year        Int
   basicSalary Decimal       @db.Decimal(10, 2)
   allowances  Decimal       @default(0.0) @db.Decimal(10, 2)
+  unpaidLeaveDays Int?
+  halfDays        Int?
   deductions  Decimal       @default(0.0) @db.Decimal(10, 2)
   netSalary   Decimal       @db.Decimal(10, 2)
   status      PayrollStatus @default(DRAFT)

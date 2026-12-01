@@ -1,6 +1,6 @@
 import { AttendanceStatus } from '@prisma/client';
 import * as XLSX from 'xlsx';
-import { PUNCH_IN_ONTIME_END_MINUTES } from './attendance-schedule';
+import { getLocalTimeParts, PUNCH_IN_ONTIME_END_MINUTES } from './attendance-schedule';
 
 export interface ParsedAttendanceEntry {
   dateUTC: Date;
@@ -58,6 +58,14 @@ function parseCsvLine(line: string): string[] {
   return cells;
 }
 
+export class AttendanceSheetError extends Error {}
+
+function calendarDate(year: number, month: number, day: number) {
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() + 1 === month &&
+    date.getUTCDate() === day ? date : null;
+}
+
 function parseReportDate(raw: string): Date | null {
   const trimmed = raw.trim();
   // Matches "01-Nov-2026" or "1-Nov-26"
@@ -68,12 +76,12 @@ function parseReportDate(raw: string): Date | null {
     const rawYear = Number(m[3]);
     const year = rawYear < 100 ? 2000 + rawYear : rawYear;
     if (!month || !day || !year) return null;
-    return new Date(Date.UTC(year, month - 1, day));
+    return calendarDate(year, month, day);
   }
   // Matches "YYYY-MM-DD"
   const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
   if (iso) {
-    return new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])));
+    return calendarDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
   }
   return null;
 }
@@ -91,44 +99,48 @@ function parseHeaderRangeMonthYear(lineCells: string[]): { month: number; year: 
   return null;
 }
 
-function buildLocalISTTimestamp(dateUTC: Date, hhmm: string): Date | null {
+function buildLocalTimestamp(dateUTC: Date, hhmm: string): Date | null {
   const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
   if (!m) return null;
   const hh = Number(m[1]);
   const mm = Number(m[2]);
   if (hh > 23 || mm > 59) return null;
-  // Convert IST (UTC+05:30) wall-clock time on dateUTC to UTC Date
-  const utcMs = dateUTC.getTime() + (hh * 60 + mm - 330) * 60 * 1000;
-  return new Date(utcMs);
+  const target = dateUTC.getTime() + (hh * 60 + mm) * 60000;
+  let guess = target;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const parts = getLocalTimeParts(new Date(guess));
+    const difference = target - (parts.dateOnlyUTC.getTime() + parts.totalMinutes * 60000);
+    if (!difference) return new Date(guess);
+    guess += difference;
+  }
+  throw new AttendanceSheetError(`Invalid local time: ${hhmm} on ${dateUTC.toISOString().slice(0, 10)}`);
 }
 
 function mapMachineStatus(rawStatus: string, inTime: string | null): AttendanceStatus | null {
   const normalized = rawStatus.replace(/\s+/g, ' ').trim().toLowerCase();
 
-  if (!normalized) return null;
-
   // Half day ("½Present", "1/2Present", "Half Day", etc.)
-  if (normalized.includes('½') || normalized.includes('1/2') || normalized.includes('half')) {
+  if (/^(?:½|1\/2|half)(?:\s*(?:present|day))?$/.test(normalized)) {
     return AttendanceStatus.HALF_DAY;
   }
 
   // WeeklyOff Present counts as Present
-  if (normalized.includes('weeklyoff') && normalized.includes('present')) {
+  if (/^weekly\s*off\s*present$/.test(normalized)) {
     return AttendanceStatus.PRESENT;
   }
 
   // Plain WeeklyOff is a rest day (not absent, not deducted)
-  if (normalized.includes('weeklyoff')) {
+  if (/^weekly\s*off$/.test(normalized)) {
     return null;
   }
 
   // Absent / Absent (No OutPunch)
-  if (normalized.includes('absent')) {
+  if (/^absent(?:\s*\(no outpunch\))?$/.test(normalized)) {
     return AttendanceStatus.ABSENT;
   }
 
   // Present — check if InTime is past 9:35 AM
-  if (normalized.includes('present')) {
+  if (normalized === 'present') {
     if (inTime) {
       const m = /^(\d{1,2}):(\d{2})$/.exec(inTime.trim());
       if (m && Number(m[1]) * 60 + Number(m[2]) > PUNCH_IN_ONTIME_END_MINUTES) {
@@ -138,7 +150,7 @@ function mapMachineStatus(rawStatus: string, inTime: string | null): AttendanceS
     return AttendanceStatus.PRESENT;
   }
 
-  return null;
+  throw new AttendanceSheetError(`Unknown attendance status: ${rawStatus || "(blank)"}`);
 }
 
 export function parsePunchingMachineRows(rows: string[][]): ParsedAttendanceSheet {
@@ -170,17 +182,11 @@ export function parsePunchingMachineRows(rows: string[][]): ParsedAttendanceShee
     // Check "Attendance Date,,,01-Nov-2026"
     const attDateIdx = cells.findIndex((c) => c.toLowerCase() === 'attendance date');
     if (attDateIdx !== -1) {
-      for (let i = attDateIdx + 1; i < cells.length; i++) {
-        if (cells[i]) {
-          const parsedDate = parseReportDate(cells[i]);
-          if (parsedDate) {
-            currentDateUTC = parsedDate;
-            if (detectedMonth === null) detectedMonth = parsedDate.getUTCMonth() + 1;
-            if (detectedYear === null) detectedYear = parsedDate.getUTCFullYear();
-            break;
-          }
-        }
-      }
+      const header = cells.slice(attDateIdx + 1).find(Boolean) ?? '';
+      currentDateUTC = parseReportDate(header);
+      if (!currentDateUTC) throw new AttendanceSheetError(`Invalid attendance date: ${header || '(blank)'}`);
+      detectedMonth ??= currentDateUTC.getUTCMonth() + 1;
+      detectedYear ??= currentDateUTC.getUTCFullYear();
       continue;
     }
 
@@ -205,7 +211,7 @@ export function parsePunchingMachineRows(rows: string[][]): ParsedAttendanceShee
     const name = cells[colName] ?? '';
     const rawStatus = cells[colStatus] ?? '';
 
-    if (!eCode || !name || !rawStatus) continue;
+    if (!eCode || !name) continue;
     // Skip non-data rows like "Department"
     if (eCode.toLowerCase() === 'default' || name.toLowerCase() === 'default') continue;
 
@@ -242,8 +248,8 @@ export function parsePunchingMachineRows(rows: string[][]): ParsedAttendanceShee
       dateUTC: currentDateUTC,
       inTime,
       outTime,
-      clockIn: inTime ? buildLocalISTTimestamp(currentDateUTC, inTime) : null,
-      clockOut: outTime ? buildLocalISTTimestamp(currentDateUTC, outTime) : null,
+      clockIn: inTime ? buildLocalTimestamp(currentDateUTC, inTime) : null,
+      clockOut: outTime ? buildLocalTimestamp(currentDateUTC, outTime) : null,
       status: mappedStatus,
       rawStatus,
     });

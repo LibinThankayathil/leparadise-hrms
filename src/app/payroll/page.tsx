@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { useAuth } from '@/context/AuthContext';
 import { Permissions } from '@/lib/permissions';
@@ -45,7 +45,13 @@ export default function PayrollPage() {
     unmatched: Array<{ eCode: string; name: string }>;
   } | null>(null);
 
+  const activeKey = useRef(cacheKey);
+  activeKey.current = cacheKey;
+  const sequence = useRef(0);
   const loadPayslips = async () => {
+    if (activeKey.current !== cacheKey) return;
+    const request = ++sequence.current;
+    const isCurrent = () => request === sequence.current && activeKey.current === cacheKey;
     try {
       const cached = getCached<any[]>(cacheKey);
       if (cached) {
@@ -57,13 +63,14 @@ export default function PayrollPage() {
       const res = await fetch(`/api/payroll?month=${month}&year=${year}`);
       if (res.ok) {
         const d = await res.json();
+        if (!isCurrent()) return;
         setPayslips(d.payslips);
         setCached(cacheKey, d.payslips);
       }
     } catch (e) {
       console.error(e);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
@@ -400,13 +407,13 @@ export default function PayrollPage() {
                 <div className="flex justify-between py-1.5 border-b border-[#EAECF0]">
                   <span className="text-[#535862]">Unpaid Leaves:</span>
                   <span className="font-mono font-semibold text-[#181D27]">
-                    {selectedPayslip.unpaidLeaveDays ?? 0} day{(selectedPayslip.unpaidLeaveDays ?? 0) === 1 ? '' : 's'}
+                    {selectedPayslip.unpaidLeaveDays == null ? "Not recorded" : `${selectedPayslip.unpaidLeaveDays} day${selectedPayslip.unpaidLeaveDays === 1 ? '' : 's'}`}
                   </span>
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-[#EAECF0]">
                   <span className="text-[#535862]">Half Days:</span>
                   <span className="font-mono font-semibold text-[#181D27]">
-                    {selectedPayslip.halfDays ?? 0} day{(selectedPayslip.halfDays ?? 0) === 1 ? '' : 's'}
+                    {selectedPayslip.halfDays == null ? "Not recorded" : `${selectedPayslip.halfDays} day${selectedPayslip.halfDays === 1 ? '' : 's'}`}
                   </span>
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-[#EAECF0]">
@@ -453,12 +460,12 @@ export default function PayrollPage() {
         {/* Upload Attendance Sheet Modal */}
         {showUploadModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4">
-            <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-[#EAECF0]">
+            <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-6 shadow-2xl border border-[#EAECF0]">
               <div className="flex items-center justify-between pb-4 border-b border-[#EAECF0]">
                 <div>
                   <h2 className="text-base font-bold text-[#181D27]">Upload Punching Machine Sheet</h2>
                   <p className="text-xs text-[#717680] mt-0.5">
-                    Import monthly Excel or CSV attendance &amp; generate payroll automatically
+                    Include every date of the month for each employee, including weekly offs.
                   </p>
                 </div>
                 <button
@@ -499,8 +506,9 @@ export default function PayrollPage() {
               <form onSubmit={handleUploadAttendanceSheet} className="mt-5 space-y-4">
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-[#344054] mb-1">Pay Month</label>
+                    <label htmlFor="upload-month" className="block text-xs font-semibold text-[#344054] mb-1">Pay Month</label>
                     <select
+                      id="upload-month"
                       value={uploadMonth}
                       onChange={(e) => setUploadMonth(Number(e.target.value))}
                       className="w-full px-3 py-2 bg-white border border-[#EAECF0] rounded-lg text-[13px] focus:ring-1 focus:ring-[#2D7A58] outline-none"
@@ -513,8 +521,9 @@ export default function PayrollPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#344054] mb-1">Pay Year</label>
+                    <label htmlFor="upload-year" className="block text-xs font-semibold text-[#344054] mb-1">Pay Year</label>
                     <select
+                      id="upload-year"
                       value={uploadYear}
                       onChange={(e) => setUploadYear(Number(e.target.value))}
                       className="w-full px-3 py-2 bg-white border border-[#EAECF0] rounded-lg text-[13px] focus:ring-1 focus:ring-[#2D7A58] outline-none"
@@ -529,10 +538,11 @@ export default function PayrollPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#344054] mb-1">
+                  <label htmlFor="upload-file" className="block text-xs font-semibold text-[#344054] mb-1">
                     Attendance Report (.xls, .xlsx, .csv) *
                   </label>
                   <input
+                    id="upload-file"
                     type="file"
                     accept=".xls,.xlsx,.csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
                     required

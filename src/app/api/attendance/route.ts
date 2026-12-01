@@ -55,8 +55,8 @@ export async function GET(request: Request) {
       if (parts.length === 3 && parts.every((n) => !Number.isNaN(n))) {
         hasValidDateFilter = true;
         const [y, m, d] = parts;
-        const startOfDay = new Date(y, m - 1, d, 0, 0, 0, 0);
-        const endOfDay = new Date(y, m - 1, d, 23, 59, 59, 999);
+        const startOfDay = new Date(Date.UTC(y, m - 1, d, 0, 0, 0, 0));
+        const endOfDay = new Date(Date.UTC(y, m - 1, d, 23, 59, 59, 999));
         where.date = {
           gte: startOfDay,
           lte: endOfDay,
